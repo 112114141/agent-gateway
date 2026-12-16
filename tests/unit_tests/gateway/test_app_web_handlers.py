@@ -2635,13 +2635,19 @@ def test_external_cli_dependency_install_starts_managed_runtime_in_frozen_deskto
     cli_agent: str,
     required_module: str,
 ) -> None:
-    lock = app_web_handlers._EXTERNAL_CLI_DEPENDENCY_INSTALL_LOCKS[cli_agent]
-    status = app_web_handlers._EXTERNAL_CLI_DEPENDENCY_INSTALL_STATUSES[cli_agent]
-    with lock:
-        status.update({
-            "status": "idle", "phase": "idle", "error": "", "last_log": "",
-            "log_tail": [], "started_at": 0.0, "finished_at": 0.0,
-        })
+    # Isolate the install registry: a lingering install thread from another
+    # test can otherwise flip the shared status between the two ensure calls,
+    # making the second call start a duplicate install. That thread re-reads
+    # the registry entry on every write, so block the writer too.
+    lock = threading.Lock()
+    status = dict(app_web_handlers._EXTERNAL_CLI_DEPENDENCY_INSTALL_IDLE_STATUS)
+    monkeypatch.setitem(app_web_handlers._EXTERNAL_CLI_DEPENDENCY_INSTALL_LOCKS, cli_agent, lock)
+    monkeypatch.setitem(app_web_handlers._EXTERNAL_CLI_DEPENDENCY_INSTALL_STATUSES, cli_agent, status)
+    monkeypatch.setattr(
+        app_web_handlers,
+        "_update_external_cli_dependency_install_status",
+        lambda *_args, **_kwargs: None,
+    )
     original_find_spec = importlib.util.find_spec
     monkeypatch.setattr(
         app_web_handlers.importlib.util,
