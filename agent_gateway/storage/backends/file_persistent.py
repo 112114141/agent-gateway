@@ -90,9 +90,14 @@ def _pointer_parts(pointer: str) -> list[str]:
 
 def _identity(layout: FileLayout, record: dict[str, Any]) -> dict[str, Any]:
     """从记录里抽出主键字段，用于判重。"""
-    if layout.key_fields:
-        return {field: record[field] for field in layout.key_fields if field in record}
-    return {}
+    missing = [field for field in layout.key_fields if field not in record]
+    if missing:
+        raise ValueError(f"missing primary key fields: {', '.join(missing)}")
+    # Keyed YAML records are stored as a mapping regardless of shape.
+    if len(layout.key_fields) == 1 and (layout.format == "yaml" or layout.shape == "map"):
+        field = layout.key_fields[0]
+        return {field: str(record[field])}
+    return {field: record[field] for field in layout.key_fields}
 
 
 def _inject_map_key(layout: FileLayout, map_key: str, value: Any) -> dict[str, Any]:
@@ -539,7 +544,11 @@ class FilePersistentBackend:
         key: dict[str, Any],
         updates: dict[str, Any],
     ) -> dict[str, Any] | None:
-        """按主键浅合并 ``updates``；找不到记录返回 None。不删字段。"""
+        """按主键浅合并 ``updates``；找不到记录返回 None。不删字段。
+
+        分区定位使用合并后的路径参数，不跨分区迁移记录。修改主键时，
+        若历史记录仍缺少复合主键字段则抛出 ValueError，重复键抛出 DuplicateRecordError。
+        """
         _, file_layout = self._layout(name)
         updates = _without_expected_revision(updates)
         values = {**dict(key), **dict(updates)}
@@ -549,7 +558,11 @@ class FilePersistentBackend:
                 path = self._resolve_file(file_layout, values)
             except StorageUnavailableError:
                 packed = self._read_files(file_layout, dict(key))
-                path = packed[0][0] if packed else None
+                path = next(
+                    (candidate for candidate, rows in packed
+                     if any(_matches(row, key) for row in rows)),
+                    None,
+                )
                 if path is None:
                     return None
 
@@ -559,6 +572,12 @@ class FilePersistentBackend:
                     if _matches(row, key):
                         updated = dict(row)
                         updated.update(updates)
+                        if any(field in updates and updated[field] != row.get(field)
+                               for field in file_layout.key_fields):
+                            identity = _identity(file_layout, updated)
+                            if any(_matches(other, identity) for pos, other in enumerate(records)
+                                   if pos != idx):
+                                raise DuplicateRecordError(f"duplicate {name} key {identity}")
                         records[idx] = updated
                         self._save_records(path, file_layout, records)
                         return dict(updated)
