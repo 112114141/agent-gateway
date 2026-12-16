@@ -8,6 +8,7 @@ import asyncio
 from importlib import import_module
 from collections.abc import Callable
 import logging
+import math
 import os
 import ssl
 import time
@@ -36,6 +37,22 @@ _DEFAULT_INSTANCE = "default"
 _DEFAULT_AGENT_CLIENT_TYPE = "websocket"
 # 这些族保留原有停止语义：取消旧任务后在后台等待，不阻塞配置回调。
 _BACKGROUND_STOP_FAMILIES = frozenset({ChannelType.DINGTALK.value})
+
+
+def _a2a_request_timeout(default: float = 600.0) -> float:
+    raw = str(os.getenv("A2A_SERVER_REQUEST_TIMEOUT_SEC", "") or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = None
+    if value is None or not math.isfinite(value) or value <= 0:
+        logger.warning(
+            "[App] A2A_SERVER_REQUEST_TIMEOUT_SEC=%r 无效，回退默认 %.0fs", raw, default
+        )
+        return default
+    return value
 
 
 async def _prepare_channel_module(name: str):
@@ -315,6 +332,13 @@ async def _create_xiaoyi(app):
     )
     XiaoyiChannel, XiaoyiChannelConfig = module.XiaoyiChannel, module.XiaoyiChannelConfig
     api_id = str(app.get("api_id") or "").strip()
+    raw_allow = app.get("allow_from")
+    if raw_allow is None:
+        allow_from = []
+    elif isinstance(raw_allow, list):
+        allow_from = [str(item).strip() for item in raw_allow if str(item).strip()]
+    else:
+        raise ValueError("channels.xiaoyi.apps[].allow_from must be a list")
     config = XiaoyiChannelConfig(
         enabled=True,
         channel_id=ChannelType.XIAOYI.value,
@@ -331,6 +355,7 @@ async def _create_xiaoyi(app):
         push_id=str(app.get("push_id") or "").strip(),
         push_url=str(app.get("push_url") or "").strip() or _XIAOYI_DEFAULT_PUSH_URL,
         file_upload_url=str(app.get("file_upload_url") or "").strip(),
+        allow_from=allow_from,
     )
     logger.info("[App] XiaoyiChannel(api_id=%s) from channels.xiaoyi.apps", api_id or _DEFAULT_INSTANCE)
     return XiaoyiChannel(config, _DummyBus())
@@ -499,6 +524,7 @@ class OptionalChannels:
                     app_version=str(os.getenv("A2A_SERVER_APP_VERSION", "0.1.0")).strip() or "0.1.0",
                     expose_reasoning=str(os.getenv("A2A_SERVER_EXPOSE_REASONING", "true")).strip().lower()
                     not in {"0", "false", "no", "off"},
+                    request_timeout_sec=_a2a_request_timeout(),
                 ),
                 _DummyBus(),
             )
